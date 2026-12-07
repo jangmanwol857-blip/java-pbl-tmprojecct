@@ -1,0 +1,103 @@
+CREATE DATABASE IF NOT EXISTS school_cafeteria
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE school_cafeteria;
+
+CREATE TABLE IF NOT EXISTS cafeteria (
+    cafeteria_id INT AUTO_INCREMENT PRIMARY KEY,
+    cafeteria_name VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS menu_category (
+    category_id INT AUTO_INCREMENT PRIMARY KEY,
+    category_name VARCHAR(50) NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS menu_item (
+    menu_id INT AUTO_INCREMENT PRIMARY KEY,
+    cafeteria_id INT NOT NULL,
+    category_id INT NOT NULL,
+    menu_name VARCHAR(100) NOT NULL,
+    price INT NOT NULL,
+    cooking_minutes INT NOT NULL DEFAULT 5,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT fk_menu_cafeteria FOREIGN KEY (cafeteria_id) REFERENCES cafeteria(cafeteria_id),
+    CONSTRAINT fk_menu_category FOREIGN KEY (category_id) REFERENCES menu_category(category_id)
+);
+
+CREATE OR REPLACE VIEW menu_view AS
+SELECT m.menu_id, m.cafeteria_id, m.menu_name, c.category_name,
+       m.price, m.cooking_minutes, m.is_active
+FROM menu_item m
+JOIN menu_category c ON c.category_id = m.category_id;
+
+CREATE TABLE IF NOT EXISTS food_order (
+    order_id INT AUTO_INCREMENT PRIMARY KEY,
+    cafeteria_id INT NOT NULL,
+    ticket_number INT NULL,
+    total_amount INT NOT NULL,
+    payment_method VARCHAR(40) NOT NULL,
+    order_status ENUM('WAITING','CALLED','COMPLETED','CANCELLED') NOT NULL DEFAULT 'WAITING',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    called_at TIMESTAMP NULL,
+    UNIQUE KEY uq_cafeteria_ticket (cafeteria_id, ticket_number),
+    CONSTRAINT fk_order_cafeteria FOREIGN KEY (cafeteria_id) REFERENCES cafeteria(cafeteria_id)
+);
+
+CREATE TABLE IF NOT EXISTS cafeteria_ticket_counter (
+    cafeteria_id INT PRIMARY KEY,
+    last_ticket_number INT NOT NULL DEFAULT 0,
+    CONSTRAINT fk_counter_cafeteria FOREIGN KEY (cafeteria_id) REFERENCES cafeteria(cafeteria_id)
+);
+
+CREATE TABLE IF NOT EXISTS food_order_item (
+    order_item_id INT AUTO_INCREMENT PRIMARY KEY,
+    order_id INT NOT NULL,
+    menu_id INT NOT NULL,
+    quantity INT NOT NULL,
+    unit_price INT NOT NULL,
+    CONSTRAINT fk_item_order FOREIGN KEY (order_id) REFERENCES food_order(order_id),
+    CONSTRAINT fk_item_menu FOREIGN KEY (menu_id) REFERENCES menu_item(menu_id)
+);
+
+-- 식당별 주문번호를 DB에서 자동 발급하기 위한 트리거
+DELIMITER //
+CREATE TRIGGER before_food_order_insert
+BEFORE INSERT ON food_order
+FOR EACH ROW
+BEGIN
+    INSERT INTO cafeteria_ticket_counter(cafeteria_id, last_ticket_number)
+    VALUES(NEW.cafeteria_id, 1)
+    ON DUPLICATE KEY UPDATE last_ticket_number = last_ticket_number + 1;
+
+    SELECT last_ticket_number INTO @next_ticket
+      FROM cafeteria_ticket_counter
+     WHERE cafeteria_id = NEW.cafeteria_id;
+
+    SET NEW.ticket_number = @next_ticket;
+END//
+DELIMITER ;
+
+INSERT INTO cafeteria(cafeteria_name)
+SELECT '학생회관 식당' WHERE NOT EXISTS
+(SELECT 1 FROM cafeteria WHERE cafeteria_name='학생회관 식당');
+INSERT INTO cafeteria(cafeteria_name)
+SELECT '오렌지 식당' WHERE NOT EXISTS
+(SELECT 1 FROM cafeteria WHERE cafeteria_name='오렌지 식당');
+
+INSERT INTO menu_category(category_name)
+SELECT '한식' WHERE NOT EXISTS (SELECT 1 FROM menu_category WHERE category_name='한식');
+INSERT INTO menu_category(category_name)
+SELECT '양식' WHERE NOT EXISTS (SELECT 1 FROM menu_category WHERE category_name='양식');
+INSERT INTO menu_category(category_name)
+SELECT '일식' WHERE NOT EXISTS (SELECT 1 FROM menu_category WHERE category_name='일식');
+INSERT INTO menu_category(category_name)
+SELECT '면류' WHERE NOT EXISTS (SELECT 1 FROM menu_category WHERE category_name='면류');
+
+-- 최초 실행용 샘플 메뉴. 이미 등록된 메뉴는 중복 추가하지 않음.
+INSERT INTO menu_item(cafeteria_id,category_id,menu_name,price,cooking_minutes)
+SELECT c.cafeteria_id, g.category_id, '김치찌개', 8000, 5
+FROM cafeteria c JOIN menu_category g ON g.category_name='한식'
+WHERE c.cafeteria_name='학생회관 식당'
+AND NOT EXISTS (SELECT 1 FROM menu_item m WHERE m.cafeteria_id=c.cafeteria_id AND m.menu_name='김치찌개');
+
+-- 호출 처리는 직원용 관리 화면/기능에서 WAITING -> CALLED로 변경하도록 확장 가능.
